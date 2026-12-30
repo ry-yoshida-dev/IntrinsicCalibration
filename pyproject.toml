@@ -27,7 +27,7 @@ dependencies = [
     "numpy>=2.2",
     "opencv-contrib-python>=4.10",
     "array-type>=0.1.0",
-    "bundle-adjustment>=0.2.0",
+    "bundle-adjustment>=0.2.1",
     "camera-parameter>=0.4.0",
     "rotation>=0.4.0",
 ]
