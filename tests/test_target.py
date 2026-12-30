@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import cv2
 import numpy as np
 import numpy.typing as npt
 import pytest
@@ -80,6 +81,36 @@ def test_images_give_the_true_intrinsics(
         CAMERA.parameters[:4],
         atol=2.0,
     )
+
+
+@pytest.mark.parametrize(
+    ("blur", "contrast", "offset"),
+    [(0.8, 0.6, 40.0), (3.0, 0.6, 40.0), (0.8, 0.08, 3.0)],
+    ids=["sharp", "blurred", "dark"],
+)
+def test_checkerboard_corners_are_exact_on_a_plain_background(
+    blur: float, contrast: float, offset: float
+) -> None:
+    # Equalizing the histogram of a mostly white image amplifies its noise: it
+    # moved single corners by up to 10 pixels and hid every blurred board.
+    synthetic = SyntheticViews(CAMERA, CHECKERBOARD, reach=0.3, distance=1.6)
+    detector = CheckerboardCornerDetector(CHECKERBOARD)
+    generator = np.random.default_rng(0)
+    for pose in synthetic.poses(6):
+        image = synthetic.render(pose, checkerboard_texture(), SQUARE_PIXELS)
+        soft = cv2.GaussianBlur(image, (0, 0), blur) * contrast + offset
+        noisy = np.clip(soft + generator.normal(0.0, 2.0, image.shape), 0.0, 255.0)
+        corners = detector.detect(noisy.astype(np.uint8))
+        assert corners is not None
+        expected = CAMERA.project(
+            CHECKERBOARD.points @ pose[:, :3].T + pose[:, 3]
+        ).pixels
+        # The detector may count the corners from either end.
+        error = min(
+            float(np.max(np.linalg.norm(corners.pixels - pixels, axis=-1)))
+            for pixels in (expected, expected[::-1])
+        )
+        assert error < 0.7
 
 
 def test_charuco_is_found_when_partly_hidden() -> None:

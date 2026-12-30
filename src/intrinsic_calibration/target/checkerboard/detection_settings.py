@@ -11,7 +11,8 @@ class CheckerboardDetectionSettings:
     Parameters
     ----------
     is_normalized : bool, default True
-        Equalize the histogram first, against uneven lighting.
+        Stretch the contrast first, and equalize the histogram when no board is
+        found, against dark images and uneven lighting.
     is_exhaustive : bool, default True
         Search longer, which finds the board in more images.
     is_upsampled : bool, default True
