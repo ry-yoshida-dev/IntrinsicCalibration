@@ -5,21 +5,26 @@ import math
 import cv2
 import numpy as np
 import pytest
+from array_type import FloatArray, IntegerArray
 from camera_parameter import (
     CameraModel,
     KannalaBrandtCameraModel,
     PinholeCameraModel,
+    PixelOrigin,
     RadialTangentialCameraModel,
+    SingleIntrinsic,
 )
 from dataclass_initializer import DataclassInitializer
 
 from intrinsic_calibration import (
+    CalibratedIntrinsic,
     Checkerboard,
     DetectedCorners,
     IntrinsicCalibrationSettings,
     IntrinsicCalibrator,
     LensModel,
 )
+from intrinsic_calibration.estimation.planar_pose_solver import PlanarPoseSolver
 
 from .synthetic_views import IMAGE_SIZE, SyntheticViews
 
@@ -180,3 +185,92 @@ def test_invalid_settings_are_rejected() -> None:
         _ = IntrinsicCalibrationSettings(min_focal_ratio=2.0, max_focal_ratio=1.0)
     with pytest.raises(ValueError, match="tolerance"):
         _ = IntrinsicCalibrationSettings(function_tolerance=-1.0)
+
+
+def test_invalid_image_sizes_are_rejected() -> None:
+    views = synthetic_views(BROWN_CONRADY, 0.45).corners(4, noise=0.0)
+    for image_size in ((0, 960), (1280, 0)):
+        with pytest.raises(ValueError, match="image size"):
+            _ = IntrinsicCalibrator().calibrate(BOARD, views, image_size)
+
+
+def test_views_outside_the_searched_focal_lengths_are_rejected() -> None:
+    corners = np.array([0, 1, 9, 10])
+    far = DetectedCorners(corners, 1e6 * np.array([[0, 0], [1, 0], [0, 1], [1, 1.0]]))
+    settings = IntrinsicCalibrationSettings(
+        lens_model=LensModel.FISHEYE, min_focal_ratio=0.01, max_focal_ratio=0.02
+    )
+    with pytest.raises(ValueError, match="no focal length"):
+        _ = IntrinsicCalibrator(settings).calibrate(BOARD, [far], IMAGE_SIZE)
+
+
+def test_settings_are_accepted_up_to_their_limits() -> None:
+    _ = IntrinsicCalibrationSettings(
+        focal_candidate_count=2, max_iterations=1, function_tolerance=0.0
+    )
+    with pytest.raises(ValueError, match="candidate count"):
+        _ = IntrinsicCalibrationSettings(focal_candidate_count=1)
+    with pytest.raises(ValueError, match="max iterations"):
+        _ = IntrinsicCalibrationSettings(max_iterations=0)
+
+
+def test_planar_poses_are_exact_for_exact_rays() -> None:
+    synthetic = synthetic_views(BROWN_CONRADY, 0.45)
+    # A board far from its own origin, as the corners of a partly seen board are.
+    points = BOARD.points[30:] + [0.4, -0.2, 0.0]
+    for expected in synthetic.poses(5):
+        rays = points @ expected[:, :3].T + expected[:, 3]
+        # Only the direction of a ray counts, not its length.
+        rays = rays / np.linalg.norm(rays, axis=-1, keepdims=True)
+        found = PlanarPoseSolver(points).solve(np.stack([rays, 3.0 * rays]))
+        np.testing.assert_allclose(found, [expected, expected], atol=1e-9)
+
+
+def make_calibrated(
+    pixels: FloatArray, residuals: FloatArray, view_indices: IntegerArray
+) -> CalibratedIntrinsic:
+    return CalibratedIntrinsic(
+        intrinsic=SingleIntrinsic(
+            camera_model=PinholeCameraModel.create(fx=9.0, fy=9.0, cx=9.5, cy=4.5),
+            image_size=np.array([20, 10]),
+            pixel_origin=PixelOrigin.CENTER,
+        ),
+        covariance=np.diag([4.0, 9.0, 16.0, 25.0, 0.0]),
+        board_extrinsics=[],
+        view_indices=view_indices,
+        pixels=pixels,
+        residuals=residuals,
+        is_converged=True,
+    )
+
+
+def test_statistics_follow_their_definitions() -> None:
+    calibrated = make_calibrated(
+        pixels=np.zeros((3, 2)),
+        residuals=np.array([[3.0, 4.0], [0.0, 1.0], [0.0, 2.0]]),
+        view_indices=np.array([0, 1, 1]),
+    )
+    # Squared lengths 25, 1 and 4.
+    assert calibrated.reprojection_error == pytest.approx(math.sqrt(10.0))
+    np.testing.assert_allclose(
+        calibrated.view_reprojection_errors, [5.0, math.sqrt(2.5)]
+    )
+    deviations = calibrated.standard_deviations
+    assert [deviations[name] for name in ("fx", "fy", "cx", "cy")] == [2, 3, 4, 5]
+
+
+@pytest.mark.parametrize(
+    ("pixels", "columns", "rows", "expected"),
+    [
+        # Pixel centers lie at integers, so the middle of 20 columns is at 9.5.
+        ([[-0.5, 0.0], [9.4, 0.0]], 2, 1, 0.5),
+        ([[9.4, 0.0], [9.6, 0.0]], 2, 1, 1.0),
+        ([[0.0, 4.4], [0.0, 4.6]], 1, 2, 1.0),
+        ([[19.5, 9.5], [0.0, 0.0]], 4, 2, 0.25),
+    ],
+)
+def test_coverage_counts_the_cells_that_hold_a_corner(
+    pixels: list[list[float]], columns: int, rows: int, expected: float
+) -> None:
+    calibrated = make_calibrated(np.array(pixels), np.zeros((2, 2)), np.array([0, 0]))
+    assert calibrated.image_coverage(columns=columns, rows=rows) == expected
