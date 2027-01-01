@@ -178,6 +178,18 @@ def test_invalid_boards_are_rejected() -> None:
         _ = CharucoDetectionSettings(min_adjacent_markers=3)
 
 
+def test_one_adjacent_marker_is_enough_for_more_corners() -> None:
+    image = charuco_texture()
+    image[: image.shape[0] // 2, : image.shape[1] // 2] = 255
+    two, one = (
+        CharucoCornerDetector(CHARUCO, CharucoDetectionSettings(count)).detect(image)
+        for count in (2, 1)
+    )
+    assert two is not None and one is not None
+    assert one.count > two.count
+    assert np.all(np.isin(two.corner_indices, one.corner_indices))
+
+
 def test_invalid_corners_are_rejected() -> None:
     with pytest.raises(ValueError, match="distinct"):
         _ = DetectedCorners(np.array([1, 1]), np.zeros((2, 2)))
